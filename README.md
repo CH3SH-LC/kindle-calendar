@@ -1,5 +1,10 @@
 # Kindle 电子天气台历
 
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![Deploy](https://github.com/xyztony999/kindle-calendar/actions/workflows/deploy.yml/badge.svg)](https://github.com/xyztony999/kindle-calendar/actions/workflows/deploy.yml)
+
+> 发版规则见 [docs/RELEASING.md](docs/RELEASING.md)，参与贡献见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
 [English](README.en.md)
 
 把闲置 Kindle 变成低功耗、常亮的电子翻页天气台历。**服务部署在云端**，Kindle 通过 WiFi 自行拉取分区 PNG，**无需 PC 常开**。浏览器里的 [Web 管理端](#web-管理端) 可以改页面、城市、轮播和页脚一言，设备下次拉取即生效。

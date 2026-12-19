@@ -1,5 +1,10 @@
 # Kindle Weather Calendar
 
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![Deploy](https://github.com/xyztony999/kindle-calendar/actions/workflows/deploy.yml/badge.svg)](https://github.com/xyztony999/kindle-calendar/actions/workflows/deploy.yml)
+
+> Release policy: [docs/RELEASING.md](docs/RELEASING.md) · Contributing: [CONTRIBUTING.md](CONTRIBUTING.md)
+
 [中文](README.md)
 
 Turn an idle, jailbroken Kindle into a low-power e-ink calendar that stays on. **The server runs in the cloud.** The Kindle pulls grayscale PNG regions over Wi‑Fi. **No always-on PC.** A [web admin](#web-admin) in the browser controls which pages appear, the city, carousel timing, and the footer quote. The device picks the new settings up on its next fetch.
