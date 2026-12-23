@@ -250,3 +250,106 @@ cat "$STATE_DIR/clock.last"
         self.assertIn("draw:colon.png@167,50", switched)
         self.assertIn("draw:am.png@282,98", switched)
         self.assertEqual(out.split("--last--")[1].strip(), "9:05 am")
+
+    def test_day_rollover_lifecycle(self):
+        # v2.3：跨天 spawn 成功才写 want.full 并记账 last_day；撞在途则下一秒重试；
+        # 未兑现的全刷按 60s 压平重拉，不吃 envfail 退避
+        setup = """
+STATE_DIR=$(mktemp -d)
+CACHE_DIR=$(mktemp -d)
+log() { :; }
+rm() { command rm "$@"; }
+MONTH_OFFSET=-3
+FETCH_PENDING=0
+spawn_fetch() { if [ "$spawn_rc" = "0" ]; then echo spawned; echo spawn > "$STATE_DIR/spawn.log"; fi; return "$spawn_rc"; }
+"""
+        base = setup + function("day_rollover_tick")
+
+        # 跨天 + spawn 成功：写 want.full、归 MONTH_OFFSET、记账 last_day
+        out = self.run_shell(base + """
+spawn_rc=0
+now=1000; last_fetch=100; last_day=20261221; day=20261222
+day_rollover_tick
+echo "want=$(cat "$STATE_DIR/want.full" 2>/dev/null && echo yes || echo no)"
+echo "last_day=$last_day offset=$MONTH_OFFSET"
+""")
+        self.assertIn("spawned", out)
+        self.assertIn("want=yes", out)
+        self.assertIn("last_day=20261222 offset=0", out)
+
+        # 跨天 + 撞在途（spawn 失败）：不写 want.full、不改 last_day（下一秒重试）
+        out = self.run_shell(base + """
+spawn_rc=1
+now=1000; last_fetch=100; last_day=20261221; day=20261222
+day_rollover_tick
+echo "want=$(cat "$STATE_DIR/want.full" 2>/dev/null && echo yes || echo no)"
+echo "last_day=$last_day"
+""")
+        self.assertNotIn("spawned", out)
+        self.assertIn("want=no", out)
+        self.assertIn("last_day=20261221", out)
+
+        # 未跨天 + want.full 残留：无在途且距上次拉取 ≥60s 才重拉
+        out = self.run_shell(base + """
+spawn_rc=0
+now=1060; last_fetch=1000; last_day=20261222; day=20261222
+: > "$STATE_DIR/want.full"
+day_rollover_tick
+echo "retry=$(cat "$STATE_DIR/spawn.log" 2>/dev/null)"
+rm -f "$STATE_DIR/spawn.log"
+now=1050
+day_rollover_tick
+echo "retry2=$(cat "$STATE_DIR/spawn.log" 2>/dev/null)"
+""")
+        self.assertEqual(out.split("retry=")[1].split("\n")[0], "spawn")
+        self.assertEqual(out.split("retry2=")[1].strip(), "")
+
+        # 未跨天 + want.full 已兑现（不存在）：不重拉
+        out = self.run_shell(base + """
+spawn_rc=0
+now=2000; last_fetch=1000; last_day=20261222; day=20261222
+day_rollover_tick
+echo done
+""")
+        self.assertIn("done", out)
+        self.assertNotIn("spawn:", out)
+
+    def test_fetch_consume_envfail_keeps_want_full(self):
+        # v2.3：envfail 不再消费 want.full（不清屏不画旧缓存），全刷留给成功路径兑现
+        setup = """
+CUR_PAGE=today
+STATE_DIR=$(mktemp -d)
+CACHE_DIR=$(mktemp -d)
+: > "$STATE_DIR/fetch.status"; echo envfail > "$STATE_DIR/fetch.status"
+: > "$STATE_DIR/want.full"
+log() { echo "log:$*"; }
+clear_screen() { echo clear; }
+goto_page() { echo draw; }
+draw_clock() { echo clock; }
+fetch_backoff() { :; }
+apply_clock() { :; }
+self_update() { :; }
+ensure_cur_page() { :; }
+report_device() { :; }
+rm() { command rm "$@"; }
+"""
+        out = self.run_shell(setup + function("fetch_consume") + """
+fetch_consume
+echo "want=$(cat "$STATE_DIR/want.full" 2>/dev/null && echo yes || echo no)"
+""")
+        self.assertIn("log:env 拉取失败", out)
+        self.assertIn("跨天全刷等待下次拉取兑现", out)
+        self.assertIn("want=yes", out)
+        self.assertNotIn("clear", out)
+        self.assertNotIn("draw", out)
+
+        # 成功路径仍消费 want.full（清屏 + 全量重绘）
+        out = self.run_shell(setup + function("fetch_consume") + """
+echo ok > "$STATE_DIR/fetch.status"
+: > "$CACHE_DIR/dashboard.env"
+fetch_consume
+echo "want2=$(cat "$STATE_DIR/want.full" 2>/dev/null && echo yes || echo no)"
+""")
+        self.assertIn("clear", out)
+        self.assertIn("draw", out)
+        self.assertIn("want2=no", out)

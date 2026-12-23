@@ -7,6 +7,11 @@
 #   触摸响应不再被拉取阻塞（实测一轮拉取 15~55s）；TERM/INT/HUP/EXIT trap 清理，
 #   强杀不再泄漏孤儿 tapread；env 失败重试退避 60→120→300s；心跳整体后台化。
 #
+# v2.3（跨天即时性修复）：跨天全刷请求（want.full）保留到拉取成功才兑现——
+#   凌晨 WiFi 唤醒/链路抖动常使 0 点拉取失败，旧版此时消费掉全刷请求并画旧
+#   缓存，页眉/月历要等退避（最长 300s）或下轮 15 分钟定时拉取才更新；
+#   新版失败保持旧画面、跨天重试压平 60s，撞在途拉取则下一秒重新发起。
+#
 # 部署:
 #   1. scp -r kindle/ root@<Kindle的IP>:/mnt/us/kindle-calendar/
 #   2. ssh root@<Kindle的IP> "chmod +x /mnt/us/kindle-calendar/*.sh /mnt/us/kindle-calendar/lib/*.sh"
@@ -538,14 +543,12 @@ fetch_consume() {
     if [ "$status" != "ok" ] && [ "$status" != "partial" ]; then
         ENV_OK=0
         fetch_backoff
-        log "env 拉取失败，${FETCH_RETRY}s 后重试"
-        # 跨天全刷请求即使拉取失败也要兑现：清屏 + 画本地缓存，时钟照走
+        # 跨天全刷请求保留到拉取成功再兑现：失败时清屏只会闪一下旧日期，
+        # want.full 残留由主循环按 60s 压平重拉（时钟由主循环照常推进）
         if [ -f "$STATE_DIR/want.full" ]; then
-            rm -f "$STATE_DIR/want.full"
-            clear_screen
-            goto_page "$CUR_PAGE" 1
-            rm -f "$STATE_DIR/clock.last"
-            draw_clock
+            log "env 拉取失败，跨天全刷等待下次拉取兑现，${FETCH_RETRY}s 后重试"
+        else
+            log "env 拉取失败，${FETCH_RETRY}s 后重试"
         fi
         return 1
     fi
@@ -615,6 +618,32 @@ redraw_all_flash() {
         rm -f "$STATE_DIR/clock.last"
         draw_clock
     fi
+}
+
+# 跨天检测与全刷调度（主循环每秒调用）。跨天时回当月、发起后台拉取并写
+# want.full；拉取失败时请求保留（fetch_consume 不再消费），由本函数按 60s
+# 压平重拉直到兑现——旧版失败即消费全刷请求画旧缓存，页眉/月历要等退避
+# （最长 300s）或下轮 15 分钟定时拉取才更新。
+# 依赖主循环变量：now/last_day/last_fetch/FETCH_PENDING；更新 last_day/MONTH_OFFSET。
+day_rollover_tick() {
+    if [ "$day" != "$last_day" ]; then
+        MONTH_OFFSET=0
+        rm -f "$CACHE_DIR"/month_title_m*.png "$CACHE_DIR"/month_grid_m*.png 2>/dev/null
+        # 发起成功才写全刷请求并记账 last_day：撞上在途拉取时下一秒重试（在途
+        # 结果是昨天的资产，不能让它消费跨天全刷——否则兑现的是旧图）
+        if spawn_fetch && : > "$STATE_DIR/want.full"; then
+            log "跨天，后台全量刷新并回当月"
+            last_day="$day"
+        fi
+        return 0
+    fi
+    # 跨天全刷未兑现（此前拉取失败）：无在途且距上次拉取 ≥60s 时重拉，
+    # 不吃 envfail 的 120/300s 退避——跨天内容已过期，用户在等
+    if [ -f "$STATE_DIR/want.full" ] && [ "$FETCH_PENDING" != "1" ] \
+       && [ $((now - last_fetch)) -ge 60 ]; then
+        spawn_fetch
+    fi
+    return 1
 }
 
 # ───────── 触摸（tapread 行协议：D x y / U x y）─────────
@@ -1005,14 +1034,8 @@ v21_loop() {
         fi
 
         day="$(date +%Y%m%d)"
-        if [ "$day" != "$last_day" ]; then
-            log "跨天，后台全量刷新并回当月"
-            MONTH_OFFSET=0
-            rm -f "$CACHE_DIR"/month_title_m*.png "$CACHE_DIR"/month_grid_m*.png 2>/dev/null
-            : > "$STATE_DIR/want.full"
-            spawn_fetch
-            last_day="$day"
-        elif [ "$(date +%H)" = "03" ] && [ "$last_full" != "$day" ]; then
+        day_rollover_tick
+        if [ "$(date +%H)" = "03" ] && [ "$last_full" != "$day" ]; then
             log "凌晨清残影全刷"
             clear_screen
             redraw_all_flash

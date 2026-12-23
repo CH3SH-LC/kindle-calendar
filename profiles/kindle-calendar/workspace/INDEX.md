@@ -1,5 +1,14 @@
 ---
 pipeline:
+  - module: fix-day-rollover
+    title: "fix：跨天页眉/月历不自动更新（want.full 被 envfail 消费 + 凌晨拉取失败退避 15 分钟）"
+    stages:
+      fix:
+        status: complete
+        note: "2026-12-23 /fix 完整修（用户拍板）。服务器日志实锤根因：0 点跨天拉取常因 WiFi 按需唤醒/链路抖动失败，fetch_consume envfail 分支消费 want.full 并画旧缓存，全刷请求丢失只能等退避/下轮定时（12-21 拖到 00:13、12-20 拖到 00:15）。修复：跨天逻辑抽 day_rollover_tick()（spawn 成功才写 want.full+记账，在途下一秒重试）、envfail 不再消费（保持旧画面）、want.full 残留 60s 压平重拉；dash.sh v2.3。新增 2 单测，全量 222/222 OK；sh -n 过。真机待验收（次日 0 点看 dash.log）。报告 05-reports/fix-day-rollover-2026-12-23.md"
+    artifacts:
+      reports:
+        - 05-reports/fix-day-rollover-2026-12-23.md
   - module: admin-content-pack
     title: "管理端内容包轮 1：个人语录库上传（quote.mode 第四态 personal，预留规范落地）+ 健康数值折线（AQI/温度七日，随 units 换算）"
     stages:
